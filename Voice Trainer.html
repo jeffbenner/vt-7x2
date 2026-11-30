@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Trainer</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; connect-src 'none'; img-src data:;">
+<style>
+:root{--bg:#f3f1f7;--panel:#fff;--ink:#241f33;--mute:#6b6580;--accent:#5b4fc4;--rec:#d6336c;--line:#ddd8ea}
+@media (prefers-color-scheme:dark){:root{--bg:#17141f;--panel:#221e2e;--ink:#eeeaf8;--mute:#9a93b3;--accent:#9d93f0;--rec:#ff6b9a;--line:#37324a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Georgia,"Iowan Old Style",serif;padding:20px;max-width:620px;margin-inline:auto}
+h1{font-size:1.5rem;margin:0 0 4px}
+h2{font-size:1.1rem;margin:0 0 10px}
+p.sub{margin:0 0 20px;color:var(--mute);font-size:.95rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+#hz{font-size:3.4rem;line-height:1;font-weight:700;letter-spacing:-.02em}
+#hz small{font-size:1rem;font-weight:400;color:var(--mute);margin-left:6px}
+#note{color:var(--mute);min-height:1.5em}
+canvas{width:100%;height:80px;display:block;margin-top:12px;border-radius:8px;background:var(--bg)}
+button,select,textarea{font:inherit;color:var(--ink)}
+button{cursor:pointer;border-radius:10px;border:1px solid var(--line);background:var(--panel);padding:8px 12px}
+select,textarea{width:100%;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:8px}
+textarea{resize:vertical;min-height:64px;font-size:.95rem}
+button:focus-visible,select:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+#rec{width:100%;padding:18px;font-size:1.15rem;background:var(--rec);border-color:var(--rec);color:#fff;font-weight:700}
+#rec.on{background:var(--ink);border-color:var(--ink);color:var(--bg)}
+#passage{white-space:pre-line;font-size:1.2rem;line-height:1.7;margin:12px 0 0}
+#custom{margin-top:10px}
+audio{width:100%;margin-top:10px}
+.row{padding:14px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}
+.meta b{font-weight:600}
+.meta span{color:var(--mute);font-size:.85rem;display:block}
+.btns{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.btns label{display:flex;gap:6px;align-items:center;margin-left:auto;font-size:.9rem}
+.cmp{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.cmp>div{min-width:0}
+.cmp .n{white-space:pre-wrap;color:var(--mute);font-size:.9rem}
+.diff{margin-top:10px;font-size:.95rem}
+.empty{color:var(--mute)}
+.err{color:var(--rec)}
+.priv{font-size:.85rem;color:var(--mute)}
+</style>
+</head>
+<body>
+<h1>Voice Trainer</h1>
+<p class="sub">Record, hear yourself right away, and keep takes on this device only.</p>
+
+<div class="panel">
+  <h2>Reading passage</h2>
+  <div style="display:flex;gap:8px"><select id="pick" aria-label="Passage style"></select><button id="newp" style="white-space:nowrap">New passage</button></div>
+  <textarea id="custom" hidden placeholder="Type or paste your own passage. It saves on this device."></textarea>
+  <p id="passage"></p>
+</div>
+
+<div class="panel">
+  <div id="hz">–<small>Hz</small></div>
+  <div id="note">Pitch appears while you record</div>
+  <canvas id="wave" width="500" height="80"></canvas>
+  <button id="rec" style="margin-top:14px">Start recording</button>
+  <audio id="player" controls hidden></audio>
+  <div id="msg" class="err" role="alert"></div>
+</div>
+
+<div class="panel" id="cmpPanel" hidden>
+  <h2>Side by side</h2>
+  <div class="cmp" id="cmp"></div>
+  <div class="btns"><button id="both">Play A, then B</button><button id="clr">Clear comparison</button></div>
+  <div class="diff" id="diff"></div>
+</div>
+
+<div class="panel">
+  <h2>Saved takes</h2>
+  <p class="empty" style="margin-top:-6px;font-size:.9rem">Tick Compare on any two takes to line them up.</p>
+  <div id="list"></div>
+</div>
+
+<p class="priv">Everything stays in this browser on this device. The page has no network access and never uploads audio. Clearing site data deletes your takes, so use Download to keep a copy.</p>
+
+<script>
+const $=id=>document.getElementById(id);
+const recBtn=$('rec'),player=$('player'),msg=$('msg'),list=$('list'),hz=$('hz'),note=$('note'),cv=$('wave'),cx=cv.getContext('2d'),pick=$('pick'),custom=$('custom'),passageEl=$('passage');
+let stream,mr,chunks=[],actx,an,raf,recording=false,startedAt=0,samples=[],selected=[];
+
+/* ---------- passages (original text, free to use and edit) ---------- */
+const PASSAGES=[
+['Everyday','Weekend plans','I was going to stay in this weekend, but a friend texted about a farmers market across town. I think I will go early, grab some coffee, and see whether the peaches are any good yet.'],
+['Everyday','Kitchen','The kettle just clicked off, so I am making tea. I usually forget it on the counter until it goes cold, which is a habit I keep promising to fix.'],
+['Everyday','Walk home','It is one of those evenings where the light turns gold right before sunset. Everyone on the street seems a little slower, like they are in no hurry to be anywhere else.'],
+['Everyday','Rainy day','It has been raining since lunch, and the whole neighborhood sounds different. Cars hiss past, the gutters gurgle, and I finally have an excuse to stay in and read.'],
+['Story','The lighthouse','Maria climbed the last few steps and pushed open the heavy door. Wind rushed in, carrying salt and the cry of gulls. Below her, the water stretched out silver and endless, and for a moment she forgot why she had come.'],
+['Story','The bakery','Every morning at five, Tomas lit the ovens and the smell of bread drifted down the empty street. People said you could set your watch by it. Nobody ever asked how he did it, and he never told.'],
+['Story','The letter','The envelope had no stamp and no return address, only her name in careful handwriting. She turned it over twice before opening it, and then she sat down on the stairs and read it slowly.'],
+['Story','Mountain trail','We started before sunrise, when the air was cold enough to see our breath. By the time we reached the ridge, the clouds had cleared, and the valley opened up below us like a map.'],
+['Phone & work','Customer call','Hi, thanks for calling. How can I help you today? Let me pull that up for you. One moment, please. Okay, I see it here, and everything looks right on our end.'],
+['Phone & work','Meeting intro','Good morning, everyone, and thanks for making time. I would like to start with a quick update, then open it up for questions. Please jump in if anything is unclear.'],
+['Phone & work','Voicemail','Hi, this is a message for Jordan. I am calling about our appointment on Thursday. Could you give me a call back when you get a chance? Thanks so much, and have a great day.'],
+['Phone & work','Ordering food','Hi, I would like to place an order for pickup, please. Could I get two of the noodle bowls, one with extra vegetables, and a small side salad? That should be everything, thank you.'],
+['Questions','Out and about','Where are you headed this weekend? Did you see the new place on the corner? Do you know what time it opens, and whether they have outdoor seating? I would love to try it with you.'],
+['Questions','Getting to know you','How long have you lived here? What do you do when you are not working? Have you been to the lake yet? Everyone keeps telling me I should go before summer ends.'],
+['Questions','Asking for help','Excuse me, could you tell me where the library is? I think I took a wrong turn somewhere. Is it close enough to walk, or should I catch the bus?'],
+['Questions','Making plans','Are you free on Friday evening? We could grab dinner, or just take a walk if the weather is nice. What sounds good to you? I am happy to go with whatever you pick.']
+,
+['Classic dialogue',`Pride and Prejudice (Austen, 1813)`,`"My dear Mr. Bennet," said his lady to him one day, "have you heard that Netherfield Park is let at last?"
+Mr. Bennet replied that he had not.
+"But it is," returned she; "for Mrs. Long has just been here, and she told me all about it."
+Mr. Bennet made no answer.
+"Do you not want to know who has taken it?" cried his wife impatiently.
+"You want to tell me, and I have no objection to hearing it."
+This was invitation enough.`],
+['Classic dialogue',`Alice in Wonderland (Carroll, 1865)`,`"Would you tell me, please, which way I ought to go from here?"
+"That depends a good deal on where you want to get to," said the Cat.
+"I don't much care where," said Alice.
+"Then it doesn't matter which way you go," said the Cat.
+"So long as I get somewhere," Alice added as an explanation.
+"Oh, you're sure to do that," said the Cat, "if you only walk long enough."`],
+['Classic dialogue',`Alice and the Caterpillar (Carroll, 1865)`,`"I can't explain myself, I'm afraid, Sir," said Alice, "because I'm not myself, you see."
+"I don't see," said the Caterpillar.
+"I'm afraid I can't put it more clearly," Alice replied very politely, "for I can't understand it myself to begin with; and being so many different sizes in a day is very confusing."`],
+['Classic dialogue',`A Scandal in Bohemia (Doyle, 1891)`,`"You see, but you do not observe. The distinction is clear. For example, you have frequently seen the steps which lead up from the hall to this room."
+"Frequently."
+"How often?"
+"Well, some hundreds of times."
+"Then how many are there?"
+"How many? I don't know."
+"Quite so! You have not observed. And yet you have seen. That is just my point."`],
+['Classic dialogue',`The Importance of Being Earnest (Wilde, 1895)`,`Did you hear what I was playing, Lane?
+I didn't think it polite to listen, sir.
+I'm sorry for that, for your sake. I don't play accurately. Anyone can play accurately. But I play with wonderful expression.`],
+['Classic dialogue',`The Wind in the Willows (Grahame, 1908)`,`The Mole had been working very hard all the morning, spring-cleaning his little home. First with brooms, then with dusters; then on ladders and steps and chairs, with a brush and a pail of whitewash; till he had dust in his throat and eyes, and splashes of whitewash all over his black fur, and an aching back and weary arms.`]
+];
+const CATS=['Any','Everyday','Story','Phone & work','Questions','Classic dialogue'];
+function lsGet(k){try{return localStorage.getItem(k)||''}catch(e){return ''}}
+function lsSet(k,v){try{localStorage.setItem(k,v)}catch(e){}}
+CATS.forEach(c=>pick.add(new Option(c==='Any'?'Any style':c,c)));
+pick.add(new Option('My own passage','custom'));
+pick.value=lsGet('vt-pick');if(!pick.value)pick.value='Any';
+custom.value=lsGet('vt-custom');
+let cur=null;
+function showPassage(){
+  const c=pick.value==='custom';custom.hidden=!c;$('newp').disabled=c;
+  passageEl.textContent=c?(custom.value||'Add your passage above.'):cur[2];
+  lsSet('vt-pick',pick.value);
+}
+function newPassage(){
+  if(pick.value!=='custom'){
+    const pool=PASSAGES.filter(p=>(pick.value==='Any'?p[0]!=='Classic dialogue':p[0]===pick.value)&&p!==cur);
+    cur=pool[Math.floor(Math.random()*pool.length)];
+  }
+  showPassage();
+}
+pick.onchange=newPassage;
+$('newp').onclick=newPassage;
+custom.oninput=()=>{lsSet('vt-custom',custom.value);showPassage()};
+newPassage();
+const passageName=()=>pick.value==='custom'?'My own passage':cur[1];
+
+/* ---------- local storage (IndexedDB) ---------- */
+let db;
+const openDB=()=>new Promise((res,rej)=>{
+  const r=indexedDB.open('voice-trainer',1);
+  r.onupgradeneeded=()=>r.result.createObjectStore('takes',{keyPath:'id',autoIncrement:true});
+  r.onsuccess=()=>{db=r.result;res()};r.onerror=()=>rej(r.error);
+});
+const tx=(m,fn)=>new Promise((res,rej)=>{
+  const t=db.transaction('takes',m),q=fn(t.objectStore('takes'));
+  t.oncomplete=()=>res(q&&q.result);t.onerror=()=>rej(t.error);
+});
+const addTake=t=>tx('readwrite',s=>s.add(t));
+const putTake=t=>tx('readwrite',s=>s.put(t));
+const allTakes=()=>tx('readonly',s=>s.getAll());
+const delTake=id=>tx('readwrite',s=>s.delete(id));
+
+/* ---------- pitch detection ---------- */
+function pitch(buf,sr){
+  let rms=0;for(const v of buf)rms+=v*v;rms=Math.sqrt(rms/buf.length);
+  if(rms<0.01)return null;
+  const min=Math.floor(sr/500),max=Math.floor(sr/70);
+  let best=0,lagBest=-1;
+  for(let lag=min;lag<=max;lag++){
+    let c=0;for(let i=0;i<buf.length-lag;i+=2)c+=buf[i]*buf[i+lag];
+    if(c>best){best=c;lagBest=lag}
+  }
+  return lagBest>0?sr/lagBest:null;
+}
+const names=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const noteName=f=>{const n=Math.round(12*Math.log2(f/440))+69;return names[n%12]+(Math.floor(n/12)-1)};
+const median=a=>{if(!a.length)return 0;const s=[...a].sort((x,y)=>x-y);return Math.round(s[Math.floor(s.length/2)])};
+
+function loop(){
+  const buf=new Float32Array(an.fftSize);an.getFloatTimeDomainData(buf);
+  const f=pitch(buf,actx.sampleRate);
+  if(f){samples.push(f);hz.firstChild.nodeValue=Math.round(f);note.textContent=noteName(f)}
+  cx.clearRect(0,0,cv.width,cv.height);
+  cx.strokeStyle=getComputedStyle(document.documentElement).getPropertyValue('--accent');cx.lineWidth=2;cx.beginPath();
+  for(let i=0;i<buf.length;i+=4){const x=i/buf.length*cv.width,y=cv.height/2+buf[i]*cv.height*.8;i?cx.lineTo(x,y):cx.moveTo(x,y)}
+  cx.stroke();raf=requestAnimationFrame(loop);
+}
+
+/* ---------- recording ---------- */
+async function start(){
+  msg.textContent='';
+  try{stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}})}
+  catch(e){msg.textContent='Microphone access was blocked. Allow the microphone for this page in your browser settings, then try again.';return}
+  actx=new (window.AudioContext||window.webkitAudioContext)();
+  an=actx.createAnalyser();an.fftSize=2048;
+  actx.createMediaStreamSource(stream).connect(an);
+  chunks=[];samples=[];mr=new MediaRecorder(stream);
+  mr.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+  mr.onstop=finish;mr.start();startedAt=Date.now();recording=true;
+  recBtn.textContent='Stop and play back';recBtn.classList.add('on');
+  player.hidden=true;loop();
+}
+async function finish(){
+  cancelAnimationFrame(raf);stream.getTracks().forEach(t=>t.stop());actx.close();
+  const blob=new Blob(chunks,{type:mr.mimeType||'audio/webm'});
+  player.src=URL.createObjectURL(blob);player.hidden=false;player.play().catch(()=>{});
+  try{await addTake({blob,secs:Math.round((Date.now()-startedAt)/1000),date:Date.now(),type:blob.type,hz:median(samples),passage:passageName(),notes:''});render()}
+  catch(e){msg.textContent='Could not save this take. Your browser may block local storage for this page.'}
+}
+recBtn.onclick=()=>{
+  if(!recording)start();
+  else{recording=false;mr.stop();recBtn.textContent='Start recording';recBtn.classList.remove('on')}
+};
+
+/* ---------- saved list + comparison ---------- */
+const fmt=t=>{const d=new Date(t.date);return d.toLocaleDateString()+' '+d.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'})};
+const info=t=>t.passage+' · '+t.secs+' sec'+(t.hz?' · median '+t.hz+' Hz':'');
+
+async function render(){
+  const takes=(await allTakes()).reverse();
+  selected=selected.filter(id=>takes.some(t=>t.id===id));
+  renderCompare(takes);
+  if(!takes.length){list.innerHTML='<p class="empty">Nothing saved yet. Your latest take saves automatically when you stop.</p>';return}
+  list.innerHTML='';
+  for(const t of takes){
+    const url=URL.createObjectURL(t.blob);
+    const row=document.createElement('div');row.className='row';
+    row.innerHTML='<div class="meta"><b>'+fmt(t)+'</b><span></span></div>';
+    row.querySelector('span').textContent=info(t);
+    const btns=document.createElement('div');btns.className='btns';
+    const play=document.createElement('button');play.textContent='Play';play.onclick=()=>{player.src=url;player.hidden=false;player.play()};
+    const dl=document.createElement('button');dl.textContent='Download';
+    dl.onclick=()=>{const a=document.createElement('a');a.href=url;a.download='take-'+t.date+(t.type.includes('mp4')?'.m4a':'.webm');a.click()};
+    const del=document.createElement('button');del.textContent='Delete';
+    del.onclick=async()=>{if(confirm('Delete this take and its notes?')){await delTake(t.id);render()}};
+    const lab=document.createElement('label');const cb=document.createElement('input');cb.type='checkbox';cb.checked=selected.includes(t.id);
+    cb.onchange=()=>{
+      if(cb.checked){selected.push(t.id);if(selected.length>2)selected.shift()}else selected=selected.filter(i=>i!==t.id);
+      render();
+    };
+    lab.append(cb,'Compare');
+    btns.append(play,dl,del,lab);
+    const ta=document.createElement('textarea');ta.placeholder='Notes: what did you try, and how did it feel?';ta.value=t.notes||'';ta.setAttribute('aria-label','Notes for take from '+fmt(t));
+    let timer;ta.oninput=()=>{t.notes=ta.value;clearTimeout(timer);timer=setTimeout(()=>putTake(t),400)};
+    ta.onblur=()=>{clearTimeout(timer);putTake(t)};
+    row.append(btns,ta);list.append(row);
+  }
+}
+
+function renderCompare(takes){
+  const p=$('cmpPanel'),box=$('cmp'),diff=$('diff');
+  const sel=selected.map(id=>takes.find(t=>t.id===id)).filter(Boolean);
+  p.hidden=sel.length<1;if(p.hidden)return;
+  box.innerHTML='';
+  const auds=[];
+  sel.forEach((t,i)=>{
+    const d=document.createElement('div');
+    const h=document.createElement('b');h.textContent='Take '+'AB'[i];
+    const m=document.createElement('div');m.className='meta';const s=document.createElement('span');s.textContent=fmt(t)+' · '+info(t);m.append(s);
+    const a=document.createElement('audio');a.controls=true;a.src=URL.createObjectURL(t.blob);auds.push(a);
+    const n=document.createElement('div');n.className='n';n.textContent=t.notes||'No notes';
+    d.append(h,m,a,n);box.append(d);
+  });
+  $('both').disabled=sel.length<2;
+  $('both').onclick=()=>{auds.forEach(a=>{a.pause();a.currentTime=0});auds[0].onended=()=>auds[1].play();auds[0].play()};
+  $('clr').onclick=()=>{selected=[];render()};
+  if(sel.length===2&&sel[0].hz&&sel[1].hz){
+    const d=sel[1].hz-sel[0].hz;
+    diff.textContent=d===0?'Median pitch is the same in both takes.':'Median pitch moved '+Math.abs(d)+' Hz '+(d>0?'higher':'lower')+' from A to B.';
+  }else diff.textContent=sel.length<2?'Pick one more take to compare.':'';
+}
+
+openDB().then(render).catch(()=>{msg.textContent='Saving is unavailable in this browser mode (private windows often block it).'});
+</script>
+</body>
+</html>
